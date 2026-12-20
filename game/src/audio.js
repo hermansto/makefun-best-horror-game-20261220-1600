@@ -1,0 +1,138 @@
+// Audio prosedural WebAudio 100% offline (tanpa berkas suara eksternal).
+// Detak jantung berlapis, dengung genset, langkah kayu, bisikan rendah, kilat & klik sekring.
+export function createAudioEngine() {
+  let ctx = null;
+  let masterGain = null;
+  let droneOsc = null;
+  let droneGain = null;
+  let muted = false;
+  let heartbeatAcc = 0;
+
+  function ensureContext() {
+    if (muted) return null;
+    if (!ctx) {
+      const AudioCtx = window.AudioContext || window.webkitAudioContext;
+      if (!AudioCtx) return null;
+      ctx = new AudioCtx();
+      masterGain = ctx.createGain();
+      masterGain.gain.value = 0.24;
+      masterGain.connect(ctx.destination);
+
+      // Dengung latar halu berfrekuensi rendah + genset saat menyala
+      droneOsc = ctx.createOscillator();
+      droneOsc.type = 'sawtooth';
+      droneOsc.frequency.value = 52;
+      const filter = ctx.createBiquadFilter();
+      filter.type = 'lowpass';
+      filter.frequency.value = 120;
+      droneGain = ctx.createGain();
+      droneGain.gain.value = 0.025;
+      droneOsc.connect(filter);
+      filter.connect(droneGain);
+      droneGain.connect(masterGain);
+      droneOsc.start();
+    }
+    if (ctx.state === 'suspended') {
+      ctx.resume().catch(() => {});
+    }
+    return ctx;
+  }
+
+  function playTone(freqStart, freqEnd, duration, gainPeak, type = 'sine') {
+    const ac = ensureContext();
+    if (!ac) return;
+    const now = ac.currentTime;
+    const osc = ac.createOscillator();
+    const g = ac.createGain();
+    osc.type = type;
+    osc.frequency.setValueAtTime(freqStart, now);
+    osc.frequency.exponentialRampToValueAtTime(Math.max(20, freqEnd), now + duration);
+    g.gain.setValueAtTime(0.0001, now);
+    g.gain.linearRampToValueAtTime(gainPeak, now + 0.015);
+    g.gain.exponentialRampToValueAtTime(0.0001, now + duration);
+    osc.connect(g);
+    g.connect(masterGain);
+    osc.start(now);
+    osc.stop(now + duration + 0.02);
+  }
+
+  function playNoiseBurst(duration, gainPeak, filterFreq = 600) {
+    const ac = ensureContext();
+    if (!ac) return;
+    const bufferSize = Math.max(128, Math.floor(ac.sampleRate * duration));
+    const buffer = ac.createBuffer(1, bufferSize, ac.sampleRate);
+    const data = buffer.getChannelData(0);
+    for (let i = 0; i < bufferSize; i++) {
+      data[i] = (Math.random() * 2 - 1) * Math.exp((-i / bufferSize) * 4.5);
+    }
+    const src = ac.createBufferSource();
+    src.buffer = buffer;
+    const filter = ac.createBiquadFilter();
+    filter.type = 'bandpass';
+    filter.frequency.value = filterFreq;
+    const g = ac.createGain();
+    g.gain.value = gainPeak;
+    src.connect(filter);
+    filter.connect(g);
+    g.connect(masterGain);
+    src.start();
+  }
+
+  return {
+    unlock() {
+      ensureContext();
+    },
+    toggleMute() {
+      muted = !muted;
+      if (masterGain) masterGain.gain.value = muted ? 0 : 0.24;
+      return !muted;
+    },
+    isMuted() {
+      return muted;
+    },
+    playFootstep(sprinting) {
+      playNoiseBurst(0.09, sprinting ? 0.22 : 0.11, sprinting ? 420 : 280);
+    },
+    playClick() {
+      playTone(780, 260, 0.06, 0.14, 'square');
+    },
+    playPickup() {
+      playTone(440, 880, 0.16, 0.18, 'triangle');
+    },
+    playDoor() {
+      playTone(140, 75, 0.22, 0.16, 'sawtooth');
+    },
+    playBurst() {
+      playNoiseBurst(0.28, 0.32, 1600);
+      playTone(980, 180, 0.24, 0.22, 'sawtooth');
+    },
+    playGensetStart() {
+      playTone(55, 110, 0.8, 0.28, 'sawtooth');
+    },
+    playJumpscare() {
+      playNoiseBurst(0.65, 0.42, 320);
+      playTone(220, 42, 0.7, 0.35, 'sawtooth');
+    },
+    update(dt, { heartBpm, entityDistance, gensetOn, playing }) {
+      if (!ctx || muted) return;
+      if (droneOsc && droneGain) {
+        const targetFreq = gensetOn ? 68 : 48;
+        const targetVol = playing ? (gensetOn ? 0.095 : 0.032) : 0.01;
+        droneOsc.frequency.setTargetAtTime(targetFreq, ctx.currentTime, 0.2);
+        droneGain.gain.setTargetAtTime(targetVol, ctx.currentTime, 0.2);
+      }
+      if (!playing) return;
+      const interval = 60 / Math.max(55, heartBpm);
+      heartbeatAcc += dt;
+      if (heartbeatAcc >= interval) {
+        heartbeatAcc = 0;
+        const closeness = Math.max(0, 1 - entityDistance / 10);
+        const vol = 0.09 + closeness * 0.18;
+        playTone(74, 38, 0.11, vol, 'sine');
+        setTimeout(() => {
+          if (!muted && ctx) playTone(62, 32, 0.09, vol * 0.7, 'sine');
+        }, 130);
+      }
+    },
+  };
+}
