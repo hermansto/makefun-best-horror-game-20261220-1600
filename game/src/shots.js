@@ -6,10 +6,11 @@ export function applyShotScenario(shotName, world) {
   const { player, level, threats, flashlight, sanity } = world;
 
   if (shotName === 'pin') {
-    // COVER (Panel 1): MEKANIK UNIK DALAM 1 FRAME!
-    // Aula Utama menghadap Koridor Tengah — senter menyorot lurus dan MENGUNCI (PIN) Penunggu Balai
-    // dengan percikan emas & kurung bidik, lampu merah darurat di atas, jendela rembulan kiri,
-    // sekring tembaga di depan, dan Gema Saksi terlihat di koridor belakang!
+    // COVER (Panel 1): MEKANIK UNIK DALAM 1 FRAME — MOMEN STROBE-PIN TERJADI!
+    // Kilat [Q] baru saja menyala (burstTimer > 0 = kilat putih menyala di layar),
+    // Penunggu Balai bereaksi terkena strobe-pin: percikan emas + kurung bidik + state PINNED,
+    // lampu merah darurat di atas, jendela rembulan kiri, sekring tembaga di depan,
+    // dan Gema Saksi terlihat di koridor belakang!
     player.x = 15.6;
     player.y = 19.6;
     player.dirX = -0.04;
@@ -20,21 +21,23 @@ export function applyShotScenario(shotName, world) {
     player.sprinting = false;
     player.moving = false;
 
-    flashlight.battery = 74;
+    flashlight.battery = 68;
     flashlight.on = true;
     flashlight.lowFlicker = 1.0;
-    flashlight.burstTimer = 0;
-    flashlight.burstCooldown = 0;
+    // MOMEN KILAT [Q]: burst baru saja ditembakkan — kilat putih menyala di layar
+    flashlight.burstTimer = 0.38;
+    flashlight.burstCooldown = 2.2;
 
-    sanity.value = 78;
-    sanity.heartBpm = 114;
+    sanity.value = 71;
+    sanity.heartBpm = 122;
     sanity.stareWarning = true;
 
-    // Penunggu berdiri tepat di tengah kerucut senter dalam keadaan PINNED!
+    // Penunggu berdiri tepat di tengah kerucut senter — BARU SAJA TERKENA STROBE-PIN!
     threats.penunggu.x = 15.5;
     threats.penunggu.y = 15.65;
     threats.penunggu.state = 'PINNED';
-    threats.penunggu.pinGauge = 0.85;
+    threats.penunggu.pinGauge = 0.92;
+    threats.penunggu.stunTimer = 0;
 
     // Gema Saksi di kejauhan koridor (tidak menabrak siluet Penunggu!)
     threats.gema.x = 16.2;
@@ -57,7 +60,10 @@ export function applyShotScenario(shotName, world) {
     world.elapsed = 112;
     world.stats.beamPins = 4;
     world.stats.bellsRung = 2;
+    world.stats.strobesUsed = 1;
     world.activeWaves = [];
+    // Lampu merah darurat menyala kuat untuk aksen merah di cover
+    for (let i = 0; i < world.lightLevels.length; i++) world.lightLevels[i] = 0.82;
     return;
   }
 
@@ -126,7 +132,7 @@ export function applyShotScenario(shotName, world) {
     // Di Serambi Timur: baterai kritis 17%, senter SHUTTER PADAM [F], kewarasan 27% (144 BPM).
     // Bayang Gelap 6-tungkai bertopeng tulang tepat di depan di bawah jendela rembulan (30,16),
     // sementara Penunggu mengapit jelas di sisi kanan depan (28.0, 18.8)!
-    // Bayang Gelap dekat & jelas di tengah pandangan di bawah jendela rembulan (30,16)
+    // KONSEKUENSI TERBACA: baterai kritis = bar merah + SHUTTER PADAM, kewarasan kritis = bar merah + BPM tinggi
     player.x = 23.4;
     player.y = 17.4;
     player.dirX = 0.99;
@@ -135,11 +141,11 @@ export function applyShotScenario(shotName, world) {
     player.dirX /= len;
     player.dirY /= len;
 
-    flashlight.battery = 17;
+    flashlight.battery = 14;
     flashlight.on = false;
     flashlight.lowFlicker = 0;
-    sanity.value = 27;
-    sanity.heartBpm = 144;
+    sanity.value = 24;
+    sanity.heartBpm = 148;
     sanity.stareWarning = true;
 
     // Bayang Gelap di lantai terbuka di depan sekat (jarak ~2.3 — 6 tungkai + topeng tulang 100% jelas!)

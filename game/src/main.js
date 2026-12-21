@@ -526,7 +526,7 @@ if (shotMode) {
   } else {
     showOverlay(null);
   }
-  for (let i = 0; i < world.lightLevels.length; i++) world.lightLevels[i] = 0.74;
+  // lightLevels sudah di-set per-shot di shots.js (0.74 default, 0.82 untuk cover pin)
   renderer.render(world);
   requestAnimationFrame(() => {
     requestAnimationFrame(() => {
