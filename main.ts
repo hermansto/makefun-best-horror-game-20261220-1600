@@ -1,4 +1,4 @@
-// Entrypool grader make.fun untuk JAGA MALAM (Node 22 standard library only).
+// Entrypoint grader make.fun untuk JAGA MALAM v2 (Node 22 standard library only).
 // Menyalin direktori statis game/ dan screenshots/ ke direktori keluaran (/output atau MAKEFUN_OUTPUT_DIR),
 // lalu membangun dossier.json secara deterministik memakai buildDossier dari vendor/makefun-game.ts.
 import { cpSync, existsSync, mkdirSync, statSync, writeFileSync } from 'node:fs';
@@ -15,10 +15,8 @@ import {
 
 const projectRoot = fileURLToPath(new URL('.', import.meta.url));
 const outputDir = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
-
 mkdirSync(outputDir, { recursive: true });
 
-// Salin seluruh berkas permainan statis tanpa symlink
 const sourceGameDir = join(projectRoot, 'game');
 if (existsSync(sourceGameDir)) {
   const srcIndex = join(sourceGameDir, 'index.html');
@@ -28,7 +26,6 @@ if (existsSync(sourceGameDir)) {
   cpSync(sourceGameDir, join(outputDir, 'game'), { recursive: true });
 }
 
-// Salin screenshot bukti render asli permainan (maksimum 4 gambar)
 const sourceShotsDir = join(projectRoot, 'screenshots');
 const targetShotsDir = join(outputDir, 'screenshots');
 mkdirSync(targetShotsDir, { recursive: true });
@@ -36,7 +33,6 @@ if (existsSync(sourceShotsDir)) {
   cpSync(sourceShotsDir, targetShotsDir, { recursive: true });
 }
 
-// Batas resmi scorer untuk lencana permainan make.fun
 const horrorGameCaps: DossierCaps = {
   text_max_bytes: 163840,
   screenshots: { max: DOSSIER_MAX_IMAGES, max_bytes: 262144 },

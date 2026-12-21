@@ -1,12 +1,14 @@
-// Orkestrator utama JAGA MALAM: input keyboard & mouse, fisika gerak, loop simulasi,
-// interaksi pintu/sekring/genset/gerbang, dan pergantian status layar (judul/main/jeda/mati/kabur).
+// Orkestrator utama JAGA MALAM v2 (9 Ruang, 6 Sekring, 3 Segel, 3 Ancaman, 3 Akhir, 144 Shift):
+// input keyboard & mouse, loop simulasi, mekanik Pin Sorot [Q]/[F], Umpan Lonceng [B]/[E], & transisi akhir.
 import { createAudioEngine } from './audio.js';
-import { createEntity } from './entity.js';
+import { createThreats, emitNoise, triggerStrobeOnThreats, updateThreats } from './entity.js';
+import { evaluateEnding } from './endings.js';
 import { createFlashlight } from './flashlight.js';
 import { canOccupy, createLevelData, hasLineOfSight } from './map.js';
 import { createRenderer } from './renderer.js';
 import { createSanitySystem } from './sanity.js';
 import { applyShotScenario } from './shots.js';
+import { TOTAL_SHIFTS } from './shifts.js';
 import { createSpriteBank } from './sprites.js';
 
 const canvas = document.getElementById('game-canvas');
@@ -22,9 +24,10 @@ const overlays = {
 };
 
 const keys = new Set();
+let selectedShift = 37;
 
-function createInitialWorld() {
-  const level = createLevelData();
+function createInitialWorld(shiftNum = selectedShift) {
+  const level = createLevelData(shiftNum);
   return {
     level,
     player: {
@@ -39,33 +42,52 @@ function createInitialWorld() {
       bobOffset: 0,
       stepAccum: 0,
     },
-    entity: createEntity(level.entityStart),
-    flashlight: createFlashlight(),
+    threats: createThreats(level),
+    flashlight: createFlashlight(level.shift.batteryDrainMult),
     sanity: createSanitySystem(),
     fusesInstalled: 0,
+    sealsCollected: 0,
     gensetOn: false,
+    decoyCharges: 2,
     elapsed: 0,
     mode: 'title', // 'title' | 'playing' | 'paused' | 'dead' | 'escaped'
     deathReason: '',
+    ending: null,
     prompt: '',
-    entityInfo: { caught: false, distance: 10, lineOfSight: false, lookingAt: false, state: 'STALK' },
-    showHudInShot: false,
-    lightLevels: level.emergencyLights.map(() => 0.7),
+    threatInfo: {
+      caughtBy: null,
+      penungguDistance: 10,
+      penungguLos: false,
+      penungguLooking: false,
+      penungguPinnedNow: false,
+      bayangDistance: 12,
+      bayangRepelledNow: false,
+    },
+    activeWaves: [],
+    stats: {
+      beamPins: 0,
+      bellsRung: 0,
+      strobesUsed: 0,
+    },
+    eventBanner: null,
+    lightLevels: level.emergencyLights.map(() => 0.72),
   };
 }
 
-let world = createInitialWorld();
+let world = createInitialWorld(selectedShift);
+
+function updateShiftBadge() {
+  const el = document.getElementById('shift-indicator');
+  if (el) {
+    el.textContent = `${world.level.shift.code} · ${world.level.shift.label} — Tekan [T] ganti shift (1–${TOTAL_SHIFTS})`;
+  }
+}
 
 function showOverlay(name) {
   for (const [k, el] of Object.entries(overlays)) {
     if (!el) continue;
     el.classList.toggle('hidden', k !== name);
   }
-}
-
-function formatTime(sec) {
-  const s = Math.max(0, Math.floor(sec));
-  return `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`;
 }
 
 function populateStats(containerId, entries) {
@@ -79,21 +101,28 @@ function populateStats(containerId, entries) {
     .join('');
 }
 
+function pushBanner(text, sub = '', color = '#7be8ff', duration = 2.4) {
+  world.eventBanner = { text, sub, color, timer: duration };
+}
+
+function spawnSoundWave(x, y, color = '236, 62, 54') {
+  world.activeWaves.push({ x, y, age: 0, rings: 3, color });
+}
+
 function lockPointer() {
   if (canvas.requestPointerLock) {
     try {
       const res = canvas.requestPointerLock();
-      if (res && typeof res.catch === 'function') {
-        res.catch(() => {});
-      }
+      if (res && typeof res.catch === 'function') res.catch(() => {});
     } catch {
-      // Fallback panah kiri/kanan atau drag tetap berfungsi penuh
+      // Panah kiri/kanan selalu menjadi cadangan
     }
   }
 }
 
-function startNewRun() {
-  world = createInitialWorld();
+function startNewRun(shiftNum = selectedShift) {
+  selectedShift = shiftNum;
+  world = createInitialWorld(selectedShift);
   world.mode = 'playing';
   showOverlay(null);
   audio.unlock();
@@ -112,10 +141,8 @@ function setPaused(paused) {
 
 function findInteractable() {
   const { player, level, gensetOn } = world;
-
-  // Cek item di dekat pemain dalam jangkauan interaksi 1.55 petak
   let bestItem = null;
-  let bestDist = 1.55;
+  let bestDist = 1.6;
   for (const item of level.items) {
     if (item.collected) continue;
     const d = Math.hypot(item.x - player.x, item.y - player.y);
@@ -127,45 +154,72 @@ function findInteractable() {
 
   if (bestItem) {
     if (bestItem.kind === 'fuse') return { type: 'item', item: bestItem, label: `[E] AMBIL ${bestItem.name}` };
+    if (bestItem.kind === 'seal') return { type: 'item', item: bestItem, label: `[E] AMBIL ${bestItem.name}` };
     if (bestItem.kind === 'battery') return { type: 'item', item: bestItem, label: '[E] AMBIL BATERAI (+35%)' };
     if (bestItem.kind === 'tonic') return { type: 'item', item: bestItem, label: '[E] MINUM TONIKUM (+40%)' };
     if (bestItem.kind === 'generator') {
       if (gensetOn) return { type: 'info', label: 'GENSET MENYALA — GERBANG UTAMA TERBUKA' };
-      if (world.fusesInstalled < 5) {
-        return { type: 'info', label: `BUTUH 5 SEKRING UNTUK GENSET (${world.fusesInstalled}/5)` };
+      if (world.fusesInstalled < 6) {
+        return { type: 'info', label: `BUTUH 6 SEKRING UNTUK GENSET (${world.fusesInstalled}/6)` };
       }
-      return { type: 'genset', item: bestItem, label: '[E] PASANG 5 SEKRING & NYALAKAN GENSET' };
+      return { type: 'genset', item: bestItem, label: '[E] PASANG 6 SEKRING & NYALAKAN GENSET' };
     }
+  }
+
+  // Cek Lonceng Umpan Dinding terdekat
+  for (const bell of level.bells) {
+    const d = Math.hypot(bell.x - player.x, bell.y - player.y);
+    if (d < 1.75 && hasLineOfSight(level, player.x, player.y, bell.x, bell.y)) {
+      return { type: 'bell', bell, label: `[E] BUNYIKAN ${bell.name} (UMPAN)` };
+    }
+  }
+
+  // Cek Altar Balai (Akhir II: SEGEL SUBUH)
+  const ad = Math.hypot(level.altar.x - player.x, level.altar.y - player.y);
+  if (ad < 1.85) {
+    if (level.altar.sealed) return { type: 'info', label: 'ALTAR TERSEGEL — SUBUH TELAH TIBA' };
+    if (world.sealsCollected < 3) {
+      return { type: 'info', label: `ALTAR BALAI — BUTUH 3 SEGEL (${world.sealsCollected}/3)` };
+    }
+    return { type: 'altar', label: '[E] SEGEL ALTAR BALAI (AKHIR II: SEGEL SUBUH)' };
   }
 
   // Cek pintu di depan pemain
   for (const [key, door] of level.doors.entries()) {
     const [gx, gy] = key.split(',').map(Number);
-    const cx = gx + 0.5;
-    const cy = gy + 0.5;
-    const dx = cx - player.x;
-    const dy = cy - player.y;
+    const dx = gx + 0.5 - player.x;
+    const dy = gy + 0.5 - player.y;
     const d = Math.hypot(dx, dy);
     if (d < 1.65 && (dx * player.dirX + dy * player.dirY) / (d || 1) > 0.35) {
+      if (door.locked && !gensetOn) {
+        return { type: 'info', label: `${door.name} TERKUNCI LISTRIK — NYALAKAN GENSET` };
+      }
       return {
         type: 'door',
+        key,
         door,
         label: door.target > 0.5 ? `[E] TUTUP ${door.name}` : `[E] BUKA ${door.name}`,
       };
     }
   }
 
-  // Cek Gerbang Besi Utama
-  const gx = level.exitGate.x - player.x;
-  const gy = level.exitGate.y - player.y;
-  const gd = Math.hypot(gx, gy);
-  if (gd < 2.1) {
-    if (level.exitGate.open) return { type: 'exit', label: '[E] DORONG GERBANG & KABUR' };
+  // Cek Gerbang Besi Utama (Akhir I: KABUR FAJAR)
+  const gd = Math.hypot(level.exitGate.x - player.x, level.exitGate.y - player.y);
+  if (gd < 2.15) {
+    if (level.exitGate.open) return { type: 'exit', label: '[E] DORONG GERBANG & KABUR (AKHIR I)' };
     if (gensetOn) return { type: 'gate', label: '[E] BUKA GERBANG BESI UTAMA' };
-    return { type: 'info', label: 'GERBANG TERKUNCI LISTRIK — NYALAKAN GENSET' };
+    return { type: 'info', label: 'GERBANG TERKUNCI — NYALAKAN GENSET (6 SEKRING)' };
   }
 
   return null;
+}
+
+function ringBellAt(x, y, label) {
+  world.stats.bellsRung++;
+  spawnSoundWave(x, y, '242, 92, 54');
+  emitNoise(world.threats, x, y, 28, true);
+  audio.playBell();
+  pushBanner(`${label} BERDENTANG!`, 'Gelombang suara memancing Gema Saksi & Penunggu menjauh', '#ff9942', 2.6);
 }
 
 function triggerInteract() {
@@ -176,61 +230,82 @@ function triggerInteract() {
   if (hit.type === 'item') {
     hit.item.collected = true;
     audio.playPickup();
-    if (hit.item.kind === 'fuse') world.fusesInstalled++;
+    if (hit.item.kind === 'fuse') {
+      world.fusesInstalled++;
+      emitNoise(world.threats, hit.item.x, hit.item.y, 10, false);
+      pushBanner(`SEKRING DIAMBIL (${world.fusesInstalled}/6)`, 'Suara klik logam terdengar Gema Saksi di dekatmu', '#f4c256', 1.8);
+    }
+    if (hit.item.kind === 'seal') {
+      world.sealsCollected++;
+      pushBanner(`SEGEL SUBUH (${world.sealsCollected}/3)`, 'Bawa 3 Segel ke Altar Balai di Aula Utama untuk Akhir II', '#78d8ff', 2.2);
+    }
     if (hit.item.kind === 'battery') world.flashlight.recharge(35);
     if (hit.item.kind === 'tonic') world.sanity.restore(40);
+  } else if (hit.type === 'bell') {
+    hit.bell.pulse = 1.8;
+    ringBellAt(hit.bell.x, hit.bell.y, hit.bell.name);
   } else if (hit.type === 'genset') {
     hit.item.activated = true;
     world.gensetOn = true;
     world.level.exitGate.open = true;
+    for (const door of world.level.doors.values()) door.locked = false;
     audio.playGensetStart();
+    pushBanner('GENSET 6-SEKRING MENYALA!', 'Pintu listrik terbuka & Gerbang Utama siap dituju (Akhir I)', '#6ae0a0', 3.0);
+  } else if (hit.type === 'altar') {
+    world.level.altar.sealed = true;
+    audio.playBell();
+    finishRun('segel');
   } else if (hit.type === 'gate' || hit.type === 'exit') {
     world.level.exitGate.open = true;
     audio.playDoor();
-    triggerWin();
+    finishRun('fajar');
   } else if (hit.type === 'door') {
     hit.door.target = hit.door.target > 0.5 ? 0 : 1;
     audio.playDoor();
+    emitNoise(world.threats, world.player.x, world.player.y, 9.5, false);
   }
 }
 
-function triggerWin() {
+function deployPortableBell() {
   if (world.mode !== 'playing') return;
-  world.mode = 'escaped';
-  document.exitPointerLock?.();
-  showOverlay('escape');
-  const score = Math.max(
-    200,
-    Math.round(2000 - world.elapsed * 4 + world.sanity.value * 5 + world.flashlight.battery * 2),
-  );
-  populateStats('escape-stats', [
-    ['WAKTU KABUR', formatTime(world.elapsed)],
-    ['SEKRING GENSET', `${world.fusesInstalled} / 5`],
-    ['BATERAI TERSISA', `${Math.round(world.flashlight.battery)}%`],
-    ['SKOR EVAKUASI', `${score} POIN`],
-  ]);
+  if (world.decoyCharges <= 0) {
+    audio.playClick();
+    pushBanner('LONCENG UMPAN HABIS', 'Cari 3 Lonceng Umpan Dinding di seluruh ruang Balai', '#ff6b57', 1.8);
+    return;
+  }
+  world.decoyCharges--;
+  const tx = world.player.x + world.player.dirX * 3.4;
+  const ty = world.player.y + world.player.dirY * 3.4;
+  ringBellAt(tx, ty, 'LONCENG UMPAN LEMPAR');
 }
 
-function triggerDeath(reason) {
+function finishRun(endingId) {
   if (world.mode !== 'playing') return;
-  world.mode = 'dead';
-  world.deathReason = reason;
+  const ending = evaluateEnding(endingId, world);
+  world.ending = ending;
+  world.mode = ending.won ? 'escaped' : 'dead';
   document.exitPointerLock?.();
-  audio.playJumpscare();
-  showOverlay('death');
-  const causeEl = document.getElementById('death-cause');
-  if (causeEl) {
-    causeEl.textContent =
-      reason === 'DITEMUKAN PENUNGGU'
-        ? 'Penunggu Balai menangkapmu di kegelapan. Gunakan kilat [Q] atau padamkan senter [F] untuk mengecohnya.'
-        : 'Kewarasanmu habis setelah terlalu lama menatap Penunggu dalam gelap. Aliihkan pandangan dan cari lampu merah darurat.';
+
+  if (ending.won) {
+    showOverlay('escape');
+    const eye = document.getElementById('escape-eyebrow');
+    const head = document.getElementById('escape-heading');
+    const desc = document.getElementById('escape-desc');
+    const btn = document.getElementById('again-btn');
+    const panel = document.querySelector('.panel-escape');
+    if (eye) eye.textContent = ending.timeStamp;
+    if (head) head.textContent = `${ending.title} — ${ending.code}`;
+    if (desc) desc.textContent = ending.epilogue;
+    if (btn) btn.textContent = 'RONDA BARU [R]';
+    if (panel) panel.classList.toggle('panel-segel', ending.theme === 'gold');
+    populateStats('escape-stats', ending.stats);
+  } else {
+    audio.playJumpscare();
+    showOverlay('death');
+    const causeEl = document.getElementById('death-cause');
+    if (causeEl) causeEl.textContent = ending.epilogue;
+    populateStats('death-stats', ending.stats);
   }
-  populateStats('death-stats', [
-    ['PENYEBAB', reason],
-    ['WAKTU BERTAHAN', formatTime(world.elapsed)],
-    ['SEKRING TERKUMPUL', `${world.fusesInstalled} / 5`],
-    ['BATERAI TERSISA', `${Math.round(world.flashlight.battery)}%`],
-  ]);
 }
 
 function rotatePlayer(deltaAngle) {
@@ -244,19 +319,28 @@ function rotatePlayer(deltaAngle) {
 }
 
 function updateGame(dt) {
-  const { player, level, flashlight, sanity, entity } = world;
+  const { player, level, flashlight, sanity } = world;
   world.elapsed += dt;
 
-  // Buka/tutup pintu secara halus
+  if (world.eventBanner && world.eventBanner.timer > 0) {
+    world.eventBanner.timer = Math.max(0, world.eventBanner.timer - dt);
+  }
+
+  // Animasi pintu & lonceng dinding
   for (const door of level.doors.values()) {
     door.open += (door.target - door.open) * Math.min(1, dt * 6.5);
   }
+  for (const bell of level.bells) {
+    if (bell.pulse > 0) bell.pulse = Math.max(0, bell.pulse - dt);
+  }
+  for (const wave of world.activeWaves) {
+    wave.age += dt;
+  }
+  world.activeWaves = world.activeWaves.filter((w) => w.age < 2.2);
 
-  // Putar pandangan lewat tombol panah (pendamping mouse agar selalu nyaman)
-  if (keys.has('ArrowLeft')) rotatePlayer(-2.1 * dt);
-  if (keys.has('ArrowRight')) rotatePlayer(2.1 * dt);
+  if (keys.has('ArrowLeft')) rotatePlayer(-2.15 * dt);
+  if (keys.has('ArrowRight')) rotatePlayer(2.15 * dt);
 
-  // Gerakan WASD / Panah Atas-Bawah (A = kiri, D = kanan, nyaman di kegelapan)
   const forward = (keys.has('KeyW') || keys.has('ArrowUp') ? 1 : 0) - (keys.has('KeyS') || keys.has('ArrowDown') ? 1 : 0);
   const strafe = (keys.has('KeyD') ? 1 : 0) - (keys.has('KeyA') ? 1 : 0);
   const sprintHeld = keys.has('ShiftLeft') || keys.has('ShiftRight');
@@ -264,7 +348,7 @@ function updateGame(dt) {
   player.moving = forward !== 0 || strafe !== 0;
 
   if (player.moving) {
-    const moveSpeed = (player.sprinting ? 3.45 : 2.25) * dt;
+    const moveSpeed = (player.sprinting ? 3.48 : 2.3) * dt;
     const len = Math.hypot(forward, strafe) || 1;
     const normF = forward / len;
     const normS = strafe / len;
@@ -272,7 +356,6 @@ function updateGame(dt) {
     const rightY = player.dirX;
     const vx = (player.dirX * normF + rightX * normS) * moveSpeed;
     const vy = (player.dirY * normF + rightY * normS) * moveSpeed;
-
     if (canOccupy(level, player.x + vx, player.y, player.radius)) player.x += vx;
     if (canOccupy(level, player.x, player.y + vy, player.radius)) player.y += vy;
 
@@ -282,72 +365,72 @@ function updateGame(dt) {
     if (player.stepAccum >= 1) {
       player.stepAccum = 0;
       audio.playFootstep(player.sprinting);
+      if (player.sprinting) emitNoise(world.threats, player.x, player.y, 15, false);
     }
   } else {
     player.bobOffset *= Math.max(0, 1 - dt * 8);
   }
 
   flashlight.update(dt, world.elapsed);
-  world.entityInfo = entity.update(dt, level, player, flashlight, world.elapsed);
+  world.threatInfo = updateThreats(dt, world);
 
-  // Cek lampu darurat terdekat (menenangkan kewarasan)
   let nearEmergencyLamp = false;
   for (const lamp of level.emergencyLights) {
-    if (Math.hypot(player.x - lamp.x, player.y - lamp.y) < 2.6) {
+    if (Math.hypot(player.x - lamp.x, player.y - lamp.y) < 2.8) {
       nearEmergencyLamp = true;
       break;
     }
   }
 
-  // Perbarui kedipan lampu merah darurat
   for (let i = 0; i < level.emergencyLights.length; i++) {
     const lamp = level.emergencyLights[i];
     const t = world.elapsed * 2.4 + lamp.phase;
     const flick = 0.55 + 0.45 * (0.5 + 0.5 * Math.sin(t * 3.1) * Math.cos(t * 1.7));
-    world.lightLevels[i] = level.exitGate.open ? 0.15 : flick;
+    world.lightLevels[i] = level.exitGate.open ? 0.14 : flick;
   }
 
   const collapsed = sanity.update(dt, {
-    lookingAtEntity: world.entityInfo.lookingAt,
-    entityDistance: world.entityInfo.distance,
-    hasLineOfSight: world.entityInfo.lineOfSight,
+    lookingAtEntity: world.threatInfo.penungguLooking,
+    entityDistance: world.threatInfo.penungguDistance,
+    hasLineOfSight: world.threatInfo.penungguLos,
     lightOn: flashlight.on && flashlight.battery > 0,
     nearEmergencyLamp,
     burstActive: flashlight.burstTimer > 0,
+    bayangDistance: world.threatInfo.bayangDistance,
   });
 
   const interact = findInteractable();
   world.prompt = interact ? interact.label : '';
 
-  // Cek kemenangan otomatis jika sudah keluar menembus gerbang yang terbuka
-  if (level.exitGate.open && player.y >= 20.15 && Math.abs(player.x - 12.5) < 1.4) {
-    triggerWin();
+  if (level.exitGate.open && player.y >= 25.2 && Math.abs(player.x - 16.0) < 1.5) {
+    finishRun('fajar');
     return;
   }
-
-  if (world.entityInfo.caught) {
-    triggerDeath('DITEMUKAN PENUNGGU');
+  if (world.threatInfo.caughtBy) {
+    world.deathReason = world.threatInfo.caughtBy;
+    finishRun('tertinggal');
     return;
   }
   if (collapsed) {
-    triggerDeath('KEWARASAN HABIS');
+    world.deathReason = 'KEWARASAN HABIS';
+    finishRun('tertinggal');
     return;
   }
 
   audio.update(dt, {
     heartBpm: sanity.heartBpm,
-    entityDistance: world.entityInfo.distance,
+    entityDistance: Math.min(world.threatInfo.penungguDistance, world.threatInfo.bayangDistance),
     gensetOn: world.gensetOn,
     playing: true,
   });
 }
 
 // Event listeners keyboard & mouse
-document.getElementById('start-btn')?.addEventListener('click', startNewRun);
+document.getElementById('start-btn')?.addEventListener('click', () => startNewRun(selectedShift));
 document.getElementById('resume-btn')?.addEventListener('click', () => setPaused(false));
-document.getElementById('restart-pause-btn')?.addEventListener('click', startNewRun);
-document.getElementById('retry-btn')?.addEventListener('click', startNewRun);
-document.getElementById('again-btn')?.addEventListener('click', startNewRun);
+document.getElementById('restart-pause-btn')?.addEventListener('click', () => startNewRun(selectedShift));
+document.getElementById('retry-btn')?.addEventListener('click', () => startNewRun(selectedShift));
+document.getElementById('again-btn')?.addEventListener('click', () => startNewRun(((selectedShift) % TOTAL_SHIFTS) + 1));
 
 canvas.addEventListener('click', () => {
   if (world.mode === 'playing') {
@@ -369,12 +452,19 @@ window.addEventListener('keydown', (e) => {
   }
   keys.add(e.code);
 
+  if (world.mode === 'title' && e.code === 'KeyT') {
+    selectedShift = (selectedShift % TOTAL_SHIFTS) + 1;
+    world = createInitialWorld(selectedShift);
+    updateShiftBadge();
+    return;
+  }
   if (e.code === 'Enter' && world.mode === 'title') {
-    startNewRun();
+    startNewRun(selectedShift);
     return;
   }
   if (e.code === 'KeyR' && (world.mode === 'dead' || world.mode === 'escaped')) {
-    startNewRun();
+    const nextShift = world.mode === 'escaped' ? (selectedShift % TOTAL_SHIFTS) + 1 : selectedShift;
+    startNewRun(nextShift);
     return;
   }
   if (e.code === 'Escape' || e.code === 'KeyP') {
@@ -382,7 +472,6 @@ window.addEventListener('keydown', (e) => {
     else if (world.mode === 'paused') setPaused(false);
     return;
   }
-
   if (world.mode !== 'playing') return;
 
   if (e.code === 'KeyF') {
@@ -390,11 +479,17 @@ window.addEventListener('keydown', (e) => {
     audio.playClick();
   } else if (e.code === 'KeyQ') {
     if (world.flashlight.tryBurst()) {
-      world.entity.applyFlashburst();
+      world.stats.strobesUsed++;
+      const hits = triggerStrobeOnThreats(world.threats, world.level, world.player, world.flashlight);
+      if (hits.length > 0) {
+        pushBanner(`KILAT MELUMPUHKAN: ${hits.join(' & ')}!`, '3.4 detik celah untuk kabur atau pasang genset', '#7be8ff', 2.4);
+      }
       audio.playBurst();
     } else {
       audio.playClick();
     }
+  } else if (e.code === 'KeyB') {
+    deployPortableBell();
   } else if (e.code === 'KeyE') {
     triggerInteract();
   } else if (e.code === 'KeyM') {
@@ -406,45 +501,32 @@ window.addEventListener('keyup', (e) => {
   keys.delete(e.code);
 });
 
-// Dukungan mode pengambilan screenshot deterministik untuk bukti nyata dari kode game sendiri
+// Mode pengambilan screenshot deterministik (render langsung dari mesin permainan asli)
 const params = new URLSearchParams(window.location.search);
 const shotMode = params.get('shot');
+const shiftParam = params.get('shift');
+if (shiftParam) selectedShift = Number(shiftParam) || 37;
 
 if (shotMode) {
+  world = createInitialWorld(selectedShift);
   world.mode = 'playing';
-  world.showHudInShot = true;
   applyShotScenario(shotMode, world);
-  // Hitung ulang prompt nyata dari posisi pemain
-  const interact = findInteractable();
-  world.prompt = interact ? interact.label : '';
-  for (let i = 0; i < world.lightLevels.length; i++) {
-    world.lightLevels[i] = 0.72;
-  }
-  if (world.mode === 'escaped') {
-    const score = Math.max(
-      200,
-      Math.round(2000 - world.elapsed * 4 + world.sanity.value * 5 + world.flashlight.battery * 2),
-    );
-    populateStats('escape-stats', [
-      ['WAKTU KABUR', formatTime(world.elapsed)],
-      ['SEKRING GENSET', `${world.fusesInstalled} / 5`],
-      ['BATERAI TERSISA', `${Math.round(world.flashlight.battery)}%`],
-      ['SKOR EVAKUASI', `${score} POIN`],
-    ]);
-    showOverlay('escape');
-  } else if (world.mode === 'dead') {
-    const causeEl = document.getElementById('death-cause');
-    if (causeEl) causeEl.textContent = 'Kewarasanmu habis di kegelapan.';
-    populateStats('death-stats', [
-      ['PENYEBAB', world.deathReason || 'DITEMUKAN PENUNGGU'],
-      ['WAKTU BERTAHAN', formatTime(world.elapsed)],
-      ['SEKRING TERKUMPUL', `${world.fusesInstalled} / 5`],
-      ['BATERAI TERSISA', `${Math.round(world.flashlight.battery)}%`],
-    ]);
-    showOverlay('death');
+  if (world.mode === 'escaped' || world.mode === 'dead') {
+    const endingId = world.mode === 'escaped' ? 'fajar' : 'tertinggal';
+    const ending = evaluateEnding(endingId, world);
+    const eye = document.getElementById('escape-eyebrow');
+    const head = document.getElementById('escape-heading');
+    const desc = document.getElementById('escape-desc');
+    if (eye) eye.textContent = ending.timeStamp;
+    if (head) head.textContent = `${ending.title} — ${ending.code}`;
+    if (desc) desc.textContent = ending.epilogue;
+    populateStats('escape-stats', ending.stats);
+    populateStats('death-stats', ending.stats);
+    showOverlay(world.mode === 'escaped' ? 'escape' : 'death');
   } else {
     showOverlay(null);
   }
+  for (let i = 0; i < world.lightLevels.length; i++) world.lightLevels[i] = 0.74;
   renderer.render(world);
   requestAnimationFrame(() => {
     requestAnimationFrame(() => {
@@ -452,6 +534,8 @@ if (shotMode) {
     });
   });
 } else {
+  world = createInitialWorld(selectedShift);
+  updateShiftBadge();
   showOverlay('title');
   let lastTime = performance.now();
   function frame(now) {

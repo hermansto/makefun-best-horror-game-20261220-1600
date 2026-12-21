@@ -1,5 +1,5 @@
 // Audio prosedural WebAudio 100% offline (tanpa berkas suara eksternal).
-// Detak jantung berlapis, dengung genset, langkah kayu, bisikan rendah, kilat & klik sekring.
+// Detak jantung berlapis, dentang lonceng umpan, dengung genset, desis Bayang Gelap, kilat strobe & pin.
 export function createAudioEngine() {
   let ctx = null;
   let masterGain = null;
@@ -18,10 +18,9 @@ export function createAudioEngine() {
       masterGain.gain.value = 0.24;
       masterGain.connect(ctx.destination);
 
-      // Dengung latar halu berfrekuensi rendah + genset saat menyala
       droneOsc = ctx.createOscillator();
       droneOsc.type = 'sawtooth';
-      droneOsc.frequency.value = 52;
+      droneOsc.frequency.value = 50;
       const filter = ctx.createBiquadFilter();
       filter.type = 'lowpass';
       filter.frequency.value = 120;
@@ -87,11 +86,8 @@ export function createAudioEngine() {
       if (masterGain) masterGain.gain.value = muted ? 0 : 0.24;
       return !muted;
     },
-    isMuted() {
-      return muted;
-    },
     playFootstep(sprinting) {
-      playNoiseBurst(0.09, sprinting ? 0.22 : 0.11, sprinting ? 420 : 280);
+      playNoiseBurst(0.09, sprinting ? 0.24 : 0.11, sprinting ? 440 : 280);
     },
     playClick() {
       playTone(780, 260, 0.06, 0.14, 'square');
@@ -99,15 +95,28 @@ export function createAudioEngine() {
     playPickup() {
       playTone(440, 880, 0.16, 0.18, 'triangle');
     },
+    playPinLock() {
+      playTone(620, 920, 0.09, 0.12, 'triangle');
+    },
+    playBell() {
+      // Dentang lonceng kuningan berlapis untuk memancing Gema Saksi
+      playTone(520, 495, 0.65, 0.24, 'sine');
+      playTone(1040, 980, 0.55, 0.15, 'triangle');
+      playTone(1560, 1480, 0.42, 0.08, 'sine');
+    },
+    playBayangHiss() {
+      playNoiseBurst(0.32, 0.24, 2200);
+      playTone(880, 320, 0.26, 0.14, 'sawtooth');
+    },
     playDoor() {
       playTone(140, 75, 0.22, 0.16, 'sawtooth');
     },
     playBurst() {
-      playNoiseBurst(0.28, 0.32, 1600);
-      playTone(980, 180, 0.24, 0.22, 'sawtooth');
+      playNoiseBurst(0.30, 0.34, 1700);
+      playTone(1020, 180, 0.26, 0.24, 'sawtooth');
     },
     playGensetStart() {
-      playTone(55, 110, 0.8, 0.28, 'sawtooth');
+      playTone(52, 108, 0.85, 0.28, 'sawtooth');
     },
     playJumpscare() {
       playNoiseBurst(0.65, 0.42, 320);
@@ -116,10 +125,8 @@ export function createAudioEngine() {
     update(dt, { heartBpm, entityDistance, gensetOn, playing }) {
       if (!ctx || muted) return;
       if (droneOsc && droneGain) {
-        const targetFreq = gensetOn ? 68 : 48;
-        const targetVol = playing ? (gensetOn ? 0.095 : 0.032) : 0.01;
-        droneOsc.frequency.setTargetAtTime(targetFreq, ctx.currentTime, 0.2);
-        droneGain.gain.setTargetAtTime(targetVol, ctx.currentTime, 0.2);
+        droneOsc.frequency.setTargetAtTime(gensetOn ? 66 : 46, ctx.currentTime, 0.2);
+        droneGain.gain.setTargetAtTime(playing ? (gensetOn ? 0.09 : 0.032) : 0.01, ctx.currentTime, 0.2);
       }
       if (!playing) return;
       const interval = 60 / Math.max(55, heartBpm);

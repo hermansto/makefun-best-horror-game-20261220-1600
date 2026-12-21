@@ -1,5 +1,7 @@
-// AI Penunggu Balai: berpatroli, mendengar langkah lari, tertarik sorot senter lama,
-// melambat/menyingkir saat senter padam, dan terhenti sementara saat terkena kilat darurat (Q).
+// Tiga ancaman horor berbeda dengan mekanik taktis nyata:
+// 1. PENUNGGU — Terkunci (PINNED) saat disorot senter, terpental & pendar saat Kilat [Q], memburu jika lengah.
+// 2. GEMA — Pemburu suara: tuli saat tenang, melesat menuju Lonceng Umpan [B]/[E] atau langkah lari.
+// 3. BAYANG — Hanya aktif cepat di kegelapan (shutter [F] padam / baterai 0%), mundur ketakutan saat disorot cahaya!
 import { hasLineOfSight, isWalkable } from './map.js';
 
 function findNextStep(level, sx, sy, tx, ty) {
@@ -21,7 +23,7 @@ function findNextStep(level, sx, sy, tx, ty) {
 
   let found = null;
   let iterations = 0;
-  while (queue.length > 0 && iterations < 320) {
+  while (queue.length > 0 && iterations < 360) {
     iterations++;
     const [cx, cy] = queue.shift();
     if (cx === goalX && cy === goalY) {
@@ -49,165 +51,391 @@ function findNextStep(level, sx, sy, tx, ty) {
   return { x: cur[0] + 0.5, y: cur[1] + 0.5 };
 }
 
-export function createEntity(startPos) {
-  const patrolPoints = [
-    { x: 12.5, y: 9.2 },
-    { x: 5.5, y: 7.2 },
-    { x: 4.5, y: 14.5 },
-    { x: 12.5, y: 13.0 },
-    { x: 21.2, y: 13.6 },
-    { x: 19.2, y: 6.2 },
-    { x: 12.5, y: 4.5 },
+function inPlayerBeam(level, entity, player, flashlight, maxDist = 11.5) {
+  if (!flashlight.on || flashlight.battery <= 0) return { inBeam: false, los: false, dist: 99, align: 0 };
+  const dx = player.x - entity.x;
+  const dy = player.y - entity.y;
+  const dist = Math.hypot(dx, dy) || 0.0001;
+  const los = hasLineOfSight(level, entity.x, entity.y, player.x, player.y);
+  const align = (player.dirX * -dx + player.dirY * -dy) / dist;
+  return {
+    inBeam: los && align > 0.87 && dist < maxDist,
+    los,
+    dist,
+    align,
+  };
+}
+
+function moveEntity(level, ent, vx, vy, dt) {
+  const nx = ent.x + vx * dt;
+  const ny = ent.y + vy * dt;
+  if (isWalkable(level, nx, ent.y, false)) ent.x = nx;
+  if (isWalkable(level, ent.x, ny, false)) ent.y = ny;
+}
+
+function openNearbyDoors(level, ent) {
+  const gx = Math.floor(ent.x);
+  const gy = Math.floor(ent.y);
+  for (const [ox, oy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+    const door = level.doors.get(`${gx + ox},${gy + oy}`);
+    if (door && !door.locked && door.target < 1) door.target = 1;
+  }
+}
+
+export function createThreats(level) {
+  const penungguPatrol = [
+    { x: 15.5, y: 14.5 },
+    { x: 6.5, y: 6.5 },
+    { x: 6.5, y: 13.5 },
+    { x: 15.5, y: 19.5 },
+    { x: 25.5, y: 19.5 },
+    { x: 25.5, y: 6.5 },
+    { x: 16.5, y: 4.5 },
+  ];
+  const gemaPatrol = [
+    { x: 25.0, y: 18.0 },
+    { x: 16.5, y: 21.0 },
+    { x: 6.5, y: 19.5 },
+    { x: 16.5, y: 10.5 },
+    { x: 25.5, y: 6.5 },
+  ];
+  const bayangPatrol = [
+    { x: 6.5, y: 13.0 },
+    { x: 6.5, y: 21.0 },
+    { x: 16.5, y: 10.0 },
+    { x: 25.5, y: 22.0 },
+    { x: 25.5, y: 6.0 },
+    { x: 16.5, y: 4.5 },
   ];
 
   return {
-    x: startPos.x,
-    y: startPos.y,
-    vx: 0,
-    vy: 0,
-    facingAngle: Math.PI * 0.5,
-    state: 'STALK', // 'STALK' | 'HUNT' | 'STUNNED'
-    stunTimer: 0,
-    stareBuildup: 0,
-    patrolIndex: 0,
-    patrolWait: 1.5,
-    lastKnownX: startPos.x,
-    lastKnownY: startPos.y,
-    memoryTimer: 0,
-    stepPhase: 0,
-    animTime: 0,
-    damageCooldown: 0,
-
-    applyFlashburst() {
-      this.stunTimer = 3.0;
-      this.state = 'STUNNED';
-      this.stareBuildup = 0;
-      this.memoryTimer = 0;
+    penunggu: {
+      kind: 'penunggu',
+      label: 'PENUNGGU BALAI',
+      x: level.shift.spawns.penunggu.x,
+      y: level.shift.spawns.penunggu.y,
+      state: 'STALK', // 'STALK' | 'PINNED' | 'HUNT' | 'STUNNED'
+      stunTimer: 0,
+      pinGauge: 0,
+      patrolIndex: 0,
+      patrolWait: 1.2,
+      lastKnownX: level.shift.spawns.penunggu.x,
+      lastKnownY: level.shift.spawns.penunggu.y,
+      memoryTimer: 0,
+      stepPhase: 0,
+      animTime: 0,
+      patrolPoints: penungguPatrol,
     },
+    gema: {
+      kind: 'gema',
+      label: 'GEMA SAKSI',
+      x: level.shift.spawns.gema.x,
+      y: level.shift.spawns.gema.y,
+      state: 'STALK', // 'STALK' | 'LURED' | 'HUNT' | 'STUNNED'
+      stunTimer: 0,
+      patrolIndex: 0,
+      patrolWait: 1.4,
+      lureX: level.shift.spawns.gema.x,
+      lureY: level.shift.spawns.gema.y,
+      lureTimer: 0,
+      noiseX: level.shift.spawns.gema.x,
+      noiseY: level.shift.spawns.gema.y,
+      noiseTimer: 0,
+      stepPhase: 0,
+      animTime: 0,
+      patrolPoints: gemaPatrol,
+    },
+    bayang: {
+      kind: 'bayang',
+      label: 'BAYANG GELAP',
+      x: level.shift.spawns.bayang.x,
+      y: level.shift.spawns.bayang.y,
+      state: 'DORMANT', // 'DORMANT' | 'DARK_HUNT' | 'REPELLED'
+      repelTimer: 0,
+      patrolIndex: 0,
+      patrolWait: 1.8,
+      stepPhase: 0,
+      animTime: 0,
+      patrolPoints: bayangPatrol,
+    },
+  };
+}
 
-    update(dt, level, player, flashlight, elapsed) {
-      this.animTime += dt;
-      if (this.damageCooldown > 0) this.damageCooldown = Math.max(0, this.damageCooldown - dt);
+// Bunyi menarik Gema Saksi (dan sedikit mengalihkan Penunggu) — dipicu Lonceng Umpan, Sekring, Pintu, Lari!
+export function emitNoise(threats, x, y, radius = 18, isBell = false) {
+  const dGema = Math.hypot(threats.gema.x - x, threats.gema.y - y);
+  if (dGema <= radius) {
+    if (isBell || threats.gema.lureTimer <= 0.3) {
+      threats.gema.lureX = x;
+      threats.gema.lureY = y;
+      threats.gema.lureTimer = isBell ? 7.5 : 3.2;
+      if (threats.gema.state !== 'STUNNED') threats.gema.state = 'LURED';
+    }
+  }
+  // Lonceng umpan juga memecah fokus kejar Penunggu jika pemain tidak tepat di sampingnya
+  const dPen = Math.hypot(threats.penunggu.x - x, threats.penunggu.y - y);
+  if (isBell && dPen <= radius * 0.85 && threats.penunggu.state !== 'STUNNED') {
+    threats.penunggu.lastKnownX = x;
+    threats.penunggu.lastKnownY = y;
+    threats.penunggu.memoryTimer = 4.2;
+  }
+}
 
-      const dx = player.x - this.x;
-      const dy = player.y - this.y;
-      const dist = Math.hypot(dx, dy) || 0.0001;
-      const los = hasLineOfSight(level, this.x, this.y, player.x, player.y);
-
-      // Jika pemain menyorotkan senter tepat ke arah Penunggu, ia memendam amarah lalu memburu
-      const dirToPlayerX = dx / dist;
-      const dirToPlayerY = dy / dist;
-      const align = player.dirX * dirToPlayerX + player.dirY * dirToPlayerY;
-      const inBeam =
-        flashlight.on &&
-        flashlight.battery > 0 &&
-        los &&
-        align > 0.88 &&
-        dist < 11.5;
-
-      if (inBeam) {
-        this.stareBuildup = Math.min(3.0, this.stareBuildup + dt);
+export function triggerStrobeOnThreats(threats, level, player, flashlight) {
+  const hits = [];
+  for (const key of ['penunggu', 'gema', 'bayang']) {
+    const ent = threats[key];
+    const dx = ent.x - player.x;
+    const dy = ent.y - player.y;
+    const dist = Math.hypot(dx, dy) || 0.001;
+    const los = hasLineOfSight(level, player.x, player.y, ent.x, ent.y);
+    const align = (player.dirX * dx + player.dirY * dy) / dist;
+    if (los && (align > 0.45 || dist < 3.2) && dist < 12.0) {
+      if (key === 'penunggu' || key === 'gema') {
+        ent.stunTimer = key === 'penunggu' ? 3.4 : 2.2;
+        ent.state = 'STUNNED';
       } else {
-        this.stareBuildup = Math.max(0, this.stareBuildup - dt * 0.8);
+        ent.repelTimer = 3.6;
+        ent.state = 'REPELLED';
+      }
+      // Dorong mundur sedikit agar efek kilat terasa fisik
+      const push = 0.65;
+      moveEntity(level, ent, (dx / dist) * push, (dy / dist) * push, 1);
+      hits.push(ent.label);
+    }
+  }
+  return hits;
+}
+
+export function updateThreats(dt, world) {
+  const { level, player, flashlight, threats, gensetOn, stats } = world;
+  const powerMult = gensetOn ? 1.18 : 1.0;
+  let caughtBy = null;
+  let penungguLooking = false;
+  let penungguLos = false;
+  let penungguDist = 99;
+  let penungguPinnedNow = false;
+  let bayangDist = 99;
+  let bayangRepelledNow = false;
+
+  // --- 1. PENUNGGU BALAI (Mekanik: BEAM-PIN saat disorot senter!) ---
+  {
+    const ent = threats.penunggu;
+    ent.animTime += dt;
+    const dx = player.x - ent.x;
+    const dy = player.y - ent.y;
+    const dist = Math.hypot(dx, dy) || 0.0001;
+    const los = hasLineOfSight(level, ent.x, ent.y, player.x, player.y);
+    const align = (player.dirX * -dx + player.dirY * -dy) / dist;
+    penungguDist = dist;
+    penungguLos = los;
+    penungguLooking = align > 0.88 && dist < 10.5;
+
+    const pinnedByBeam =
+      flashlight.on &&
+      flashlight.battery > 0 &&
+      los &&
+      align > 0.89 &&
+      dist < 10.8;
+
+    if (ent.stunTimer > 0) {
+      ent.stunTimer = Math.max(0, ent.stunTimer - dt);
+      ent.state = 'STUNNED';
+      if (ent.stunTimer === 0) ent.state = 'STALK';
+    } else if (pinnedByBeam) {
+      // KUNCI MEKANIK: Penunggu terkunci di tempat saat terus disorot senter!
+      if (ent.state !== 'PINNED') {
+        stats.beamPins++;
+      }
+      ent.state = 'PINNED';
+      ent.pinGauge = Math.min(1, ent.pinGauge + dt * 1.4);
+      ent.lastKnownX = player.x;
+      ent.lastKnownY = player.y;
+      ent.memoryTimer = 2.2;
+      penungguPinnedNow = true;
+    } else {
+      ent.pinGauge = Math.max(0, ent.pinGauge - dt * 0.9);
+      const hearRange = player.sprinting ? 12.0 : 4.2;
+      const saw = los && dist < (flashlight.on ? 8.2 : 4.4);
+      const heard = dist < hearRange && (player.moving || player.sprinting);
+
+      if (saw || heard) {
+        ent.state = 'HUNT';
+        ent.lastKnownX = player.x;
+        ent.lastKnownY = player.y;
+        ent.memoryTimer = flashlight.on || player.sprinting ? 5.0 : 2.4;
+      } else if (ent.state === 'HUNT') {
+        ent.memoryTimer -= dt;
+        if (ent.memoryTimer <= 0) ent.state = 'STALK';
       }
 
-      if (this.stunTimer > 0) {
-        this.stunTimer = Math.max(0, this.stunTimer - dt);
-        if (this.stunTimer === 0) {
-          this.state = 'STALK';
-          this.patrolWait = 0.6;
-        }
+      if (ent.state === 'HUNT') openNearbyDoors(level, ent);
+
+      let tx = ent.lastKnownX;
+      let ty = ent.lastKnownY;
+      let speed = 1.08 * powerMult;
+      if (ent.state === 'HUNT') {
+        const dest = los ? { x: player.x, y: player.y } : findNextStep(level, ent.x, ent.y, tx, ty);
+        tx = dest.x;
+        ty = dest.y;
+        speed = (flashlight.on ? 2.22 : 2.58) * powerMult;
       } else {
-        // Sumber pendeteksian: lari (berisik), sorot senter lama, atau sangat dekat di garis pandang
-        const hearingRange = player.sprinting ? 11.5 : 4.2;
-        const sawPlayer = los && dist < (flashlight.on ? 9.5 : 4.8);
-        const heardPlayer = dist < hearingRange && (player.moving || player.sprinting);
-        const provoked = this.stareBuildup > 1.25;
-
-        if (sawPlayer || heardPlayer || provoked) {
-          this.state = 'HUNT';
-          this.lastKnownX = player.x;
-          this.lastKnownY = player.y;
-          this.memoryTimer = flashlight.on || player.sprinting ? 5.5 : 2.6;
-        } else if (this.state === 'HUNT') {
-          this.memoryTimer -= dt;
-          if (this.memoryTimer <= 0) {
-            this.state = 'STALK';
-          }
+        const wp = ent.patrolPoints[ent.patrolIndex % ent.patrolPoints.length];
+        if (Math.hypot(wp.x - ent.x, wp.y - ent.y) < 0.8) {
+          ent.patrolIndex = (ent.patrolIndex + 1) % ent.patrolPoints.length;
+          ent.patrolWait = 1.2;
         }
-      }
-
-      // Buka pintu tertutup jika Penunggu sedang memburu di dekatnya
-      if (this.state === 'HUNT') {
-        const gx = Math.floor(this.x);
-        const gy = Math.floor(this.y);
-        for (const [ox, oy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
-          const key = `${gx + ox},${gy + oy}`;
-          const door = level.doors.get(key);
-          if (door && door.target < 1) door.target = 1;
-        }
-      }
-
-      // Pilih target gerak berdasarkan perilaku saat ini
-      let moveX = 0;
-      let moveY = 0;
-      let speed = 0;
-
-      if (this.state === 'STUNNED') {
-        // Mundur perlahan sambil membeku sejenak
-        speed = dist < 3.5 ? -0.35 : 0;
-        moveX = -dirToPlayerX * speed;
-        moveY = -dirToPlayerY * speed;
-      } else if (this.state === 'HUNT') {
-        const target = los
-          ? { x: player.x, y: player.y }
-          : findNextStep(level, this.x, this.y, this.lastKnownX, this.lastKnownY);
-        const tdx = target.x - this.x;
-        const tdy = target.y - this.y;
-        const tdist = Math.hypot(tdx, tdy) || 0.0001;
-        // Kecepatan seimbang: lebih cepat saat senter mati total agar keputusan baterai terasa berarti
-        const baseSpeed = flashlight.on ? 2.38 : 2.82;
-        speed = dist < 0.65 ? 0 : baseSpeed;
-        moveX = (tdx / tdist) * speed;
-        moveY = (tdy / tdist) * speed;
-      } else {
-        // Mode MENGINTAI (STALK): berpatroli pelan, sesekali berhenti mengawasi koridor
-        const wp = patrolPoints[this.patrolIndex % patrolPoints.length];
-        const wdx = wp.x - this.x;
-        const wdy = wp.y - this.y;
-        if (Math.hypot(wdx, wdy) < 0.7) {
-          this.patrolIndex = (this.patrolIndex + 1) % patrolPoints.length;
-          this.patrolWait = 1.4 + 0.9 * Math.sin(elapsed * 0.7);
-        }
-        if (this.patrolWait > 0) {
-          this.patrolWait -= dt;
+        if (ent.patrolWait > 0) {
+          ent.patrolWait -= dt;
+          speed = 0;
         } else {
-          const next = findNextStep(level, this.x, this.y, wp.x, wp.y);
-          const ndx = next.x - this.x;
-          const ndy = next.y - this.y;
-          const ndist = Math.hypot(ndx, ndy) || 0.0001;
-          speed = 1.12;
-          moveX = (ndx / ndist) * speed;
-          moveY = (ndy / ndist) * speed;
+          const dest = findNextStep(level, ent.x, ent.y, wp.x, wp.y);
+          tx = dest.x;
+          ty = dest.y;
         }
       }
 
-      // Gerakkan Penunggu dengan deteksi dinding sederhana
-      const nx = this.x + moveX * dt;
-      const ny = this.y + moveY * dt;
-      if (isWalkable(level, nx, this.y, false)) this.x = nx;
-      if (isWalkable(level, this.x, ny, false)) this.y = ny;
+      if (speed > 0) {
+        const tdx = tx - ent.x;
+        const tdy = ty - ent.y;
+        const td = Math.hypot(tdx, tdy) || 0.0001;
+        if (td > 0.25) {
+          moveEntity(level, ent, (tdx / td) * speed, (tdy / td) * speed, dt);
+          ent.stepPhase += dt * (ent.state === 'HUNT' ? 9.0 : 3.0);
+        }
+      }
+    }
 
-      this.vx = moveX;
-      this.vy = moveY;
-      if (Math.hypot(moveX, moveY) > 0.1) {
-        this.stepPhase += dt * (this.state === 'HUNT' ? 9.5 : 3.2);
+    if (ent.state !== 'PINNED' && ent.state !== 'STUNNED' && dist < 0.78) {
+      caughtBy = 'DITANGKAP PENUNGGU BALAI';
+    }
+  }
+
+  // --- 2. GEMA SAKSI (Mekanik: Pemburu Suara & Umpan Lonceng!) ---
+  {
+    const ent = threats.gema;
+    ent.animTime += dt;
+    if (ent.stunTimer > 0) {
+      ent.stunTimer = Math.max(0, ent.stunTimer - dt);
+      ent.state = 'STUNNED';
+      if (ent.stunTimer === 0) ent.state = 'STALK';
+    } else {
+      const distToPlayer = Math.hypot(player.x - ent.x, player.y - ent.y);
+      // Langkah lari selalu memicu titik kebisingan pemain
+      if (player.sprinting && distToPlayer < 18) {
+        ent.noiseX = player.x;
+        ent.noiseY = player.y;
+        ent.noiseTimer = 4.5;
+        if (ent.lureTimer <= 0) ent.state = 'HUNT';
+      }
+      if (ent.lureTimer > 0) {
+        ent.lureTimer = Math.max(0, ent.lureTimer - dt);
+        ent.state = 'LURED';
+      } else if (ent.noiseTimer > 0) {
+        ent.noiseTimer = Math.max(0, ent.noiseTimer - dt);
+        ent.state = 'HUNT';
+      } else {
+        ent.state = 'STALK';
       }
 
-      // Cek tangkapan pemain
-      const catchDist = Math.hypot(player.x - this.x, player.y - this.y);
-      const caught = this.state !== 'STUNNED' && catchDist < 0.74;
-      return { caught, distance: catchDist, lineOfSight: los, lookingAt: align > 0.9 && catchDist < 12.0 };
-    },
+      if (ent.state === 'LURED' || ent.state === 'HUNT') openNearbyDoors(level, ent);
+
+      let tx = ent.x;
+      let ty = ent.y;
+      let speed = 1.05 * powerMult;
+      if (ent.state === 'LURED') {
+        const dest = findNextStep(level, ent.x, ent.y, ent.lureX, ent.lureY);
+        tx = dest.x;
+        ty = dest.y;
+        speed = 2.72 * powerMult;
+      } else if (ent.state === 'HUNT') {
+        const dest = findNextStep(level, ent.x, ent.y, ent.noiseX, ent.noiseY);
+        tx = dest.x;
+        ty = dest.y;
+        speed = 2.55 * powerMult;
+      } else {
+        const wp = ent.patrolPoints[ent.patrolIndex % ent.patrolPoints.length];
+        if (Math.hypot(wp.x - ent.x, wp.y - ent.y) < 0.8) {
+          ent.patrolIndex = (ent.patrolIndex + 1) % ent.patrolPoints.length;
+        }
+        const dest = findNextStep(level, ent.x, ent.y, wp.x, wp.y);
+        tx = dest.x;
+        ty = dest.y;
+      }
+
+      const tdx = tx - ent.x;
+      const tdy = ty - ent.y;
+      const td = Math.hypot(tdx, tdy) || 0.0001;
+      if (td > 0.3) {
+        moveEntity(level, ent, (tdx / td) * speed, (tdy / td) * speed, dt);
+        ent.stepPhase += dt * (ent.state === 'STALK' ? 3.2 : 10.2);
+      }
+
+      if (ent.state !== 'STUNNED' && distToPlayer < 0.78) {
+        caughtBy = 'DITANGKAP GEMA SAKSI';
+      }
+    }
+  }
+
+  // --- 3. BAYANG GELAP (Mekanik: Hanya cepat di GELAP, kabur saat disorot!) ---
+  {
+    const ent = threats.bayang;
+    ent.animTime += dt;
+    const dx = ent.x - player.x;
+    const dy = ent.y - player.y;
+    const dist = Math.hypot(dx, dy) || 0.0001;
+    bayangDist = dist;
+    const los = hasLineOfSight(level, player.x, player.y, ent.x, ent.y);
+    const nearLamp = level.emergencyLights.some((l) => Math.hypot(ent.x - l.x, ent.y - l.y) < 3.4);
+    const beamHit = flashlight.on && flashlight.battery > 0 && los && dist < 10.5;
+
+    if (beamHit || ent.repelTimer > 0) {
+      if (beamHit) ent.repelTimer = Math.max(ent.repelTimer, 1.35);
+      else ent.repelTimer = Math.max(0, ent.repelTimer - dt);
+      ent.state = 'REPELLED';
+      bayangRepelledNow = true;
+      // Merangkak mundur cepat menjauhi sorot lampu pemain!
+      moveEntity(level, ent, (dx / dist) * 1.9, (dy / dist) * 1.9, dt);
+      ent.stepPhase += dt * 8.0;
+    } else if (!flashlight.on && !nearLamp) {
+      ent.state = 'DARK_HUNT';
+      const dest = los ? { x: player.x, y: player.y } : findNextStep(level, ent.x, ent.y, player.x, player.y);
+      const tdx = dest.x - ent.x;
+      const tdy = dest.y - ent.y;
+      const td = Math.hypot(tdx, tdy) || 0.0001;
+      if (td > 0.25) {
+        const speed = 2.48 * powerMult;
+        moveEntity(level, ent, (tdx / td) * speed, (tdy / td) * speed, dt);
+        ent.stepPhase += dt * 11.2;
+      }
+      if (dist < 0.78) {
+        caughtBy = 'DITERKAM BAYANG GELAP';
+      }
+    } else {
+      // Saat senter menyala atau dekat lampu merah, Bayang tertahan lambat di sudut gelap
+      ent.state = 'DORMANT';
+      const wp = ent.patrolPoints[ent.patrolIndex % ent.patrolPoints.length];
+      if (Math.hypot(wp.x - ent.x, wp.y - ent.y) < 0.8) {
+        ent.patrolIndex = (ent.patrolIndex + 1) % ent.patrolPoints.length;
+      }
+      const dest = findNextStep(level, ent.x, ent.y, wp.x, wp.y);
+      const tdx = dest.x - ent.x;
+      const tdy = dest.y - ent.y;
+      const td = Math.hypot(tdx, tdy) || 0.0001;
+      if (td > 0.3) {
+        moveEntity(level, ent, (tdx / td) * 0.85, (tdy / td) * 0.85, dt);
+        ent.stepPhase += dt * 2.2;
+      }
+    }
+  }
+
+  return {
+    caughtBy,
+    penungguDistance: penungguDist,
+    penungguLos,
+    penungguLooking,
+    penungguPinnedNow,
+    bayangDistance: bayangDist,
+    bayangRepelledNow,
   };
 }

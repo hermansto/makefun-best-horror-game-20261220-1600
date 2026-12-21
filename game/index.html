@@ -3,28 +3,28 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>JAGA MALAM — Balai Desa Tua</title>
+  <title>JAGA MALAM — Strobe-Pin &amp; Shutter Senter, Umpan Lonceng di Balai Desa Tua (9 Ruang · 6 Sekring · 3 Ancaman · 3 Akhir · 144 Shift)</title>
   <link rel="stylesheet" href="./style.css" />
 </head>
 <body>
   <main id="game-stage" aria-label="Jaga Malam Horror Game">
     <canvas id="game-canvas" width="1280" height="720"></canvas>
-
     <section id="title-overlay" class="overlay hidden" aria-label="Menu Utama">
       <div class="panel panel-title">
-        <p class="eyebrow">03:17 WIB · MATI LAMPU TOTAL</p>
+        <p id="shift-indicator" class="eyebrow">SHIFT #37/144 · MATI LAMPU TOTAL — Tekan [T] ganti shift (1–144)</p>
         <h1>JAGA MALAM</h1>
-        <p class="subtitle">Balai Desa Tua — Ronda Terakhir</p>
+        <p class="subtitle">Strobe-Pin &amp; Shutter Senter · Umpan Lonceng · 9 Ruang · 6 Sekring · 3 Ancaman · 3 Akhir</p>
         <p class="brief">
-          Lima sekring gedung dicabut. Nyalakan genset di Ruang Mesin lalu keluar lewat Gerbang Besi
-          sebelum Kewarasanmu habis atau Penunggu Balai menemukanmu. Ia mendengar langkah larimu dan
-          membenci sorot lampu yang lama — padamkan senter atau pancarkan kilat darurat saat ia terlalu dekat.
+          Tiga sosok menguasai Balai Desa Tua: <strong>Penunggu Balai</strong> terkunci saat disorot senter,
+          <strong>Gema Saksi</strong> memburu setiap suara dan dentang lonceng, serta <strong>Bayang Gelap</strong>
+          hanya melesat di kegelapan saat senter dipadamkan. Pasang <strong>6 sekring</strong> di Ruang Genset untuk
+          <em>Akhir I (Kabur Fajar)</em>, atau segel <strong>3 relik</strong> di Altar Balai untuk <em>Akhir II (Segel Subuh)</em>.
         </p>
         <div class="controls-grid">
-          <div><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> Jalan · <kbd>Mouse</kbd> Lihat</div>
-          <div><kbd>F</kbd> Senter ON/OFF · <kbd>Q</kbd> Kilat (14%)</div>
-          <div><kbd>E</kbd> Interaksi / Pintu · <kbd>Shift</kbd> Lari (Berisik)</div>
-          <div><kbd>Esc</kbd> / <kbd>P</kbd> Jeda · <kbd>M</kbd> Suara ON/OFF</div>
+          <div><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> Jalan · <kbd>Mouse</kbd> Lihat · <kbd>Shift</kbd> Lari</div>
+          <div><kbd>F</kbd> Shutter Senter · <kbd>Q</kbd> Kilat Pin/Stun (-14%)</div>
+          <div><kbd>B</kbd> Lonceng Umpan (x2) · <kbd>E</kbd> Interaksi/Pintu/Altar</div>
+          <div><kbd>T</kbd> Ganti 144 Shift · <kbd>P</kbd>/<kbd>Esc</kbd> Jeda · <kbd>M</kbd> Suara</div>
         </div>
         <div class="actions">
           <button id="start-btn" class="btn-primary" type="button">MULAI RONDA</button>
@@ -37,21 +37,21 @@
         <p class="eyebrow">PERMAINAN DIJEDA</p>
         <h2>BERHENTI SEJENAK</h2>
         <p class="brief">
-          Penunggu ikut berhenti sementara. Nyalakan genset dengan 5 sekring, lalu capai Gerbang Utama
-          di Aula untuk keluar.
+          Gunakan sorot senter untuk mengunci Penunggu, lemparkan Lonceng Umpan [B] untuk memancing Gema Saksi,
+          dan nyalakan kembali shutter [F] bila Bayang Gelap mendekat.
         </p>
         <div class="actions">
           <button id="resume-btn" class="btn-primary" type="button">LANJUTKAN</button>
-          <button id="restart-pause-btn" class="btn-secondary" type="button">ULANG DARI AWAL</button>
+          <button id="restart-pause-btn" class="btn-secondary" type="button">ULANG SHIFT INI</button>
         </div>
       </div>
     </section>
 
     <section id="death-overlay" class="overlay hidden" aria-label="Kalah">
       <div class="panel panel-death">
-        <p class="eyebrow">RONDA BERAKHIR</p>
+        <p class="eyebrow">AKHIR III / III · RONDA TERPUTUS</p>
         <h2>TERTINGGAL DI BALAI</h2>
-        <p id="death-cause" class="brief">Penunggu menemukanmu di kegelapan.</p>
+        <p id="death-cause" class="brief">Kegelapan Balai Desa Tua menutup pintu.</p>
         <div id="death-stats" class="stats-row"></div>
         <div class="actions">
           <button id="retry-btn" class="btn-primary" type="button">COBA LAGI [R]</button>
@@ -61,19 +61,18 @@
 
     <section id="escape-overlay" class="overlay hidden" aria-label="Menang">
       <div class="panel panel-escape">
-        <p class="eyebrow">05:04 WIB · GERBANG TERBUKA</p>
-        <h2>SELAMAT DARI BALAI</h2>
-        <p class="brief brief-compact">
-          Genset menyala dan Gerbang Besi terbuka. Fajar menyusup di balik kabut jalan desa — langkah di dalam gedung berhenti mengikutimu.
+        <p id="escape-eyebrow" class="eyebrow">05:04 WIB · GERBANG BESI TERBUKA</p>
+        <h2 id="escape-heading">KABUR FAJAR — AKHIR I / III</h2>
+        <p id="escape-desc" class="brief brief-compact">
+          Genset meraung keenam sekring penuh. Gerbang Besi terbuka ke kabut fajar jalan desa.
         </p>
         <div id="escape-stats" class="stats-row stats-row-4"></div>
         <div class="actions">
-          <button id="again-btn" class="btn-primary" type="button">MAIN LAGI [R]</button>
+          <button id="again-btn" class="btn-primary" type="button">SHIFT BERIKUTNYA [R]</button>
         </div>
       </div>
     </section>
   </main>
-
   <script type="module" src="./src/main.js"></script>
 </body>
 </html>

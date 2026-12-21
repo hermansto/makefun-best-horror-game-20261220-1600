@@ -1,10 +1,11 @@
-// Sistem senter berbaterai: kerucut cahaya menurun halus, flicker saat daya kritis, dan kilat darurat (Q).
-export function createFlashlight() {
+// Senter ronda berat berbaterai: kerucut pin aktif (menahan Penunggu & mengusir Bayang Gelap),
+// sakelar shutter [F], kedipan baterai kritis, dan kilat strobe darurat [Q].
+export function createFlashlight(drainMult = 1) {
   return {
     on: true,
     battery: 100,
     maxBattery: 100,
-    drainPerSec: 1.45,
+    drainPerSec: 1.32 * drainMult,
     lowFlicker: 1,
     burstTimer: 0,
     burstCooldown: 0,
@@ -19,8 +20,8 @@ export function createFlashlight() {
     tryBurst() {
       if (this.burstCooldown > 0 || this.battery < 14) return false;
       this.battery = Math.max(0, this.battery - 14);
-      this.burstTimer = 0.42;
-      this.burstCooldown = 2.4;
+      this.burstTimer = 0.52;
+      this.burstCooldown = 2.6;
       this.on = true;
       return true;
     },
@@ -29,18 +30,17 @@ export function createFlashlight() {
       if (this.burstCooldown > 0) this.burstCooldown = Math.max(0, this.burstCooldown - dt);
 
       if (this.on && this.battery > 0) {
-        const drainMult = this.burstTimer > 0 ? 2.0 : 1.0;
-        this.battery = Math.max(0, this.battery - this.drainPerSec * drainMult * dt);
+        const drainScale = this.burstTimer > 0 ? 2.1 : 1.0;
+        this.battery = Math.max(0, this.battery - this.drainPerSec * drainScale * dt);
         if (this.battery <= 0) {
           this.on = false;
         }
       }
 
-      // Flicker halus saat baterai di bawah 28% agar terasa tegang tanpa membuat pusing
       if (!this.on) {
         this.lowFlicker = 0;
       } else if (this.burstTimer > 0) {
-        this.lowFlicker = 1.65;
+        this.lowFlicker = 1.72;
       } else if (this.battery > 28) {
         this.lowFlicker = 0.96 + 0.04 * Math.sin(elapsed * 13.0);
       } else {
@@ -56,7 +56,7 @@ export function createFlashlight() {
       return this.lowFlicker * (0.48 + 0.52 * ratio);
     },
     getBeamHalfAngle() {
-      return this.burstTimer > 0 ? 0.62 : 0.42;
+      return this.burstTimer > 0 ? 0.62 : 0.44;
     },
   };
 }
